@@ -16,3 +16,13 @@ target_link_libraries(aether-example-timer
         aether::aether
 )
 
+add_executable(aether-example-hello-cube
+    hello_cube.c
+)
+
+target_link_libraries(aether-example-hello-cube
+    PRIVATE
+        aether::aether
+        opengl32
+)
+

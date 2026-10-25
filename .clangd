@@ -16,3 +16,8 @@ If:
   PathMatch: .*hermes\.h
 CompileFlags: 
   Add: [-DHERMES_IMPLEMENTATION]
+---
+If:
+  PathMatch: .*aether-.*\.h
+CompileFlags: 
+  Add: [-DAETHER_IMPLEMENTATION]
