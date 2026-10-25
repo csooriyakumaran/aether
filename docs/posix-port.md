@@ -147,7 +147,7 @@ tuning may want a smaller platform default — measure before changing.
   `-lm` the same way `-lpthread` is noted above, rather than leaving every
   consumer to discover the missing symbol themselves. Needed once
   `mat4_rotate`/`mat4_perspective`/`quat_from_axis_angle` land and actually
-  call the trig wrappers (`docs/graphics-platform-design.md`) — not yet,
+  call the trig wrappers (`docs/aether-gfx-design.md`) — not yet,
   since nothing calls them today.
 
 ## Suggested order of attack

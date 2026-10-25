@@ -682,7 +682,7 @@ AETHER_INLINE vec3 vec3_cross(vec3 a, vec3 b) { vec3 v = { a.y*b.z - a.z*b.y, a.
 /* ---- M A T R I X - O P E R A T I O N S -----------------------------------*/
 
 AETHER_INLINE mat4 mat4_identity(void) { mat4 m = {0}; for (u64 i = 0; i < 4; ++i) m.m[i][i] = 1.0f; return m; }
-AETHER_INLINE mat4 mat4_mul(mat4 a, mat4 b) { mat4 m = {0}; for (u64 i = 0; i < 4; ++i) for (u64 j = 0; j < 4; ++j) for (u64 k = 0; k < 4; ++k) m.m[i][j] += a.m[i][k] * b.m[k][j]; return m; }
+AETHER_INLINE mat4 mat4_mul(mat4 a, mat4 b) { mat4 m = {0}; for (u64 i = 0; i < 4; ++i) for (u64 j = 0; j < 4; ++j) for (u64 k = 0; k < 4; ++k) m.m[i][j] += b.m[i][k] * a.m[k][j]; return m; }
 AETHER_INLINE vec4 mat4_mul_vec4(mat4 m, vec4 v)
 {
     vec4 r = vec4_scale(m.col[0], v.x);
@@ -693,7 +693,7 @@ AETHER_INLINE vec4 mat4_mul_vec4(mat4 m, vec4 v)
 }
 /* Scaffold only -- declared to lock the draft API surface from
    docs/vec-math-design.md's mat4/quat section, not yet implemented. */
-AETHER_INLINE mat4 mat4_transpose(mat4 m);
+AETHER_INLINE mat4 mat4_transpose(mat4 m) { mat4 r; for (u64 i = 0; i < 4; ++i) for (u64 j = 0; j < 4; ++j) r.m[i][j] = m.m[j][i]; return r; }
 AETHER_INLINE mat4 mat4_affine_inverse(mat4 m); /* fast path: assumes bottom row [0, 0, 0, 1] */
 AETHER_INLINE mat4 mat4_inverse(mat4 m); /* general, slower */
 
@@ -701,15 +701,60 @@ AETHER_INLINE mat4 mat4_inverse(mat4 m); /* general, slower */
    tier as the rest of this file's math -- these likely stay in aether.h
    permanently. perspective/look_at are genuinely camera/rendering-pipeline
    concepts, better candidates for an eventual gfx module -- but no such
-   module exists yet (docs/graphics-platform-design.md keeps this inside
+   module exists yet (docs/aether-gfx-design.md keeps this inside
    the example until a second consumer or a settled shape justifies
    promotion, same precedent as iris/hermes before they became modules).
    Staying here for now either way. */
 AETHER_INLINE mat4 mat4_translate(vec3 t);
 AETHER_INLINE mat4 mat4_scale(vec3 s);
-AETHER_INLINE mat4 mat4_rotate(vec3 axis, f32 angle_rad);
-AETHER_INLINE mat4 mat4_perspective(f32 fov_y_rad, f32 aspect, f32 z_near, f32 z_far);
-AETHER_INLINE mat4 mat4_look_at(vec3 eye, vec3 target, vec3 up);
+
+AETHER_INLINE mat4 mat4_rotate(vec3 axis, f32 angle_rad)
+{
+    vec3 n = vec3_normalize(axis);
+    f32  s = f32_sin(angle_rad);
+    f32  c = f32_cos(angle_rad);
+    f32  t = 1.0f - c;
+
+    vec4 c0 = { t*n.x*n.x + c,     t*n.x*n.y + s*n.z, t*n.x*n.z - s*n.y, 0.0f };
+    vec4 c1 = { t*n.x*n.y - s*n.z, t*n.y*n.y + c,     t*n.y*n.z + s*n.x, 0.0f };
+    vec4 c2 = { t*n.x*n.z + s*n.y, t*n.y*n.z - s*n.x, t*n.z*n.z + c, 0.0f };
+    vec4 c3 = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+    mat4 m;
+    m.col[0] = c0;  m.col[1] = c1; m.col[2] = c2; m.col[3] = c3;
+    return m;
+}
+
+AETHER_INLINE mat4 mat4_perspective(f32 fov_y_rad, f32 aspect, f32 z_near, f32 z_far)
+{
+    f32 f    = 1.0f / f32_tan(fov_y_rad * 0.5f);
+    f32 rinv = 1.0f / (z_near - z_far);
+
+    vec4 c0 = { f / aspect, 0.0f, 0.0f, 0.0f };
+    vec4 c1 = { 0.0f, f, 0.0f, 0.0f };
+    vec4 c2 = { 0.0f, 0.0f, (z_far + z_near)*rinv, -1.0f };
+    vec4 c3 = { 0.0f, 0.0f, 2.0f * z_far * z_near * rinv, 0.0f };
+
+    mat4 m;
+    m.col[0] = c0;  m.col[1] = c1; m.col[2] = c2; m.col[3] = c3;
+    return m;
+}
+
+AETHER_INLINE mat4 mat4_look_at(vec3 eye, vec3 target, vec3 up)
+{
+    vec3 z_axis = vec3_normalize(vec3_sub(eye, target));  /* points away from target -- camera looks down -z_axis */
+    vec3 x_axis = vec3_normalize(vec3_cross(up, z_axis));
+    vec3 y_axis = vec3_cross(z_axis, x_axis);             /* already unit length; z, x are unit + orthogonal */
+
+    vec4 c0 = { x_axis.x, y_axis.x, z_axis.x, 0.0f };
+    vec4 c1 = { x_axis.y, y_axis.y, z_axis.y, 0.0f };
+    vec4 c2 = { x_axis.z, y_axis.z, z_axis.z, 0.0f };
+    vec4 c3 = { -vec3_dot(x_axis, eye), -vec3_dot(y_axis, eye), -vec3_dot(z_axis, eye), 1.0f };
+
+    mat4 m;
+    m.col[0] = c0;  m.col[1] = c1; m.col[2] = c2; m.col[3] = c3;
+    return m;
+}
 
 /* ---- Q U A T E R N I O N S -----------------------------------------------*/
 

@@ -583,13 +583,18 @@ behavior-named (not type-named) test-case convention.
 
 ---
 
-## Draft: `mat4`/`mat3`/`quat` for graphics (not yet designed)
+## Draft: `mat4`/`mat3`/`quat` for graphics (`mat4` now substantially implemented)
 
-This section sketches a starting point for the next real design pass —
-nothing below is locked. It exists so the next conversation has a
-concrete draft to react to instead of a blank page, in the same spirit as
-how this doc itself started. Treat every signature here as a proposal,
-not a decision.
+This section started as a pure sketch — nothing below was locked at the
+time. It no longer fully describes the current state: `mat4_identity`/
+`mat4_mul`/`mat4_mul_vec4`/`mat4_transpose`/`mat4_rotate`/
+`mat4_perspective`/`mat4_look_at` are now implemented and verified (see
+"`mat4` bugs found during implementation" below) — driving a real,
+running spinning cube in `examples/hello_cube.c`
+(`docs/aether-gfx-design.md`). `mat3` and most of `quat` remain genuinely
+undesigned scaffolding. Point 1 below (row-major vs. column-major) is
+resolved by that implementation, not still open — left in place as the
+historical record of the question, with the resolution noted inline.
 
 ### Why matrices and quaternions are harder than vectors
 
@@ -598,12 +603,19 @@ dynamic optimization/ML matrix — Scope already settled this in favor of
 the former). Matrices and quaternions have several more, each consequential
 enough to warrant its own discussion before any code:
 
-1. **Row-major vs. column-major storage.** OpenGL's own convention
-   (column-major, column-vector transforms, `v' = M * v`) is the natural
-   default for a module whose first consumer is an OpenGL renderer — but
-   it's a real decision, not a default to assume silently, since it
-   determines how `e[16]` maps to `m[row][col]` and how a `mat4` uploads
-   to a shader uniform without a transpose.
+1. **Row-major vs. column-major storage — resolved: column-major,
+   column-vector transforms (`v' = M * v`).** OpenGL's own convention,
+   as anticipated below. `mat4.m[p][q]` physically means column `p`, row
+   `q` (i.e. `m[col][row]`, confirmed by `mat4_mul_vec4`'s
+   `sum_k v.e[k] * col[k]`) — so `mat4.e[16]` uploads to a GLSL `mat4`
+   uniform via `glUniformMatrix4fv(..., GL_FALSE, ...)` with **no
+   transpose needed**, verified directly in `examples/hello_cube.c`
+   (the cube renders correctly with `GL_FALSE`). Worth restating since
+   it's easy to get backwards: with this layout, `mat4_mul(a, b)` must
+   iterate as `m.m[i][j] += b.m[i][k] * a.m[k][j]` (not the more
+   obvious-looking `a.m[i][k] * b.m[k][j]`) to compute the standard
+   `a*b` — see "bugs found during implementation" below; this was
+   shipped backwards once already.
 2. **Should `mat4` get the same bare-union-with-swizzle treatment as
    `vec4`?** A matrix doesn't need named-component access the way a
    vector does (`m.xy` means nothing), but a `vec4 col[4]` view over the
@@ -675,8 +687,7 @@ for the real design pass, not a yes assumed here.
 
 ### Open questions for next time
 
-- Row-major vs. column-major (point 1 above) — settle this first, since
-  it affects every other signature's internal layout.
+- ~~Row-major vs. column-major (point 1 above)~~ — resolved, see point 1.
 - Whether `mat4`'s union/swizzle treatment (point 2) is worth it, given
   matrices don't need named-component access the way vectors do.
 - `inverse` scope (point 3) — affine-fast, general, or both under
@@ -687,3 +698,96 @@ for the real design pass, not a yes assumed here.
   `magnitude` does for `sqrt` — likely yes, same reasoning, but not yet
   confirmed against what GCC/Clang/MSVC actually expose as builtins for
   `sin`/`cos` specifically.
+
+### Possible future optimization: SIMD `mat4_transpose`
+
+Not applied — `mat4_transpose` currently uses the plain scalar
+nested-loop form (`r.m[i][j] = m.m[j][i]`), and per decision 15's
+benchmark evidence, that's almost certainly the right call for how this
+actually gets used: one matrix, constructed once per frame at most, with
+no independent/batchable work for SIMD's throughput advantage to apply
+to. A fully-unrolled 16-iteration scalar transpose (which `-O2`/`-O3`
+unrolls completely regardless) is already about as fast as a single call
+like this gets — the single-value half of decision 15's finding, not the
+batched half.
+
+The SIMD form exists and is well-known (Intel's `_MM_TRANSPOSE4_PS`
+shuffle network on SSE; ARM's `vld4q_f32` interleaved-load trick on
+NEON — both operate directly on the four columns' `.simd` members, no
+scalar extraction at all), recorded here in case a real batch shows up
+later (a skinning palette, many normal matrices per frame — the same
+shape of consumer that would justify revisiting the batched-transform-API
+follow-up already named above):
+
+```c
+#if AETHER_SIMD_SSE
+AETHER_INLINE mat4 mat4_transpose(mat4 m)
+{
+    __m128 c0 = m.col[0].simd, c1 = m.col[1].simd, c2 = m.col[2].simd, c3 = m.col[3].simd;
+
+    __m128 t0 = _mm_shuffle_ps(c0, c1, 0x44); /* c0.x c0.y c1.x c1.y */
+    __m128 t2 = _mm_shuffle_ps(c0, c1, 0xEE); /* c0.z c0.w c1.z c1.w */
+    __m128 t1 = _mm_shuffle_ps(c2, c3, 0x44); /* c2.x c2.y c3.x c3.y */
+    __m128 t3 = _mm_shuffle_ps(c2, c3, 0xEE); /* c2.z c2.w c3.z c3.w */
+
+    mat4 r;
+    r.col[0].simd = _mm_shuffle_ps(t0, t1, 0x88); /* old row 0 */
+    r.col[1].simd = _mm_shuffle_ps(t0, t1, 0xDD); /* old row 1 */
+    r.col[2].simd = _mm_shuffle_ps(t2, t3, 0x88); /* old row 2 */
+    r.col[3].simd = _mm_shuffle_ps(t2, t3, 0xDD); /* old row 3 */
+    return r;
+}
+#elif AETHER_SIMD_NEON
+AETHER_INLINE mat4 mat4_transpose(mat4 m)
+{
+    /* de-interleaves 4 consecutive columns from memory into the 4 rows
+       -- i.e. the transpose -- in one call */
+    float32x4x4_t t = vld4q_f32((const float32_t*)m.e);
+    mat4 r;
+    r.col[0].simd = t.val[0];
+    r.col[1].simd = t.val[1];
+    r.col[2].simd = t.val[2];
+    r.col[3].simd = t.val[3];
+    return r;
+}
+#endif
+```
+
+Not worth applying speculatively — same judgment already applied to the
+scalar fallback in `v128_`'s design and to keeping `AETHER_IMPLEMENTATION`
+as one shared macro rather than a hybrid: build the machinery when a real
+batched consumer shows up, not before.
+
+### `mat4` bugs found during implementation
+
+Two real bugs shipped and were caught before (not after) landing on top
+of a working cube — worth recording, same as the vec math implementation
+pitfalls above, since both are exactly the shape of mistake that's easy
+to repeat in `mat3`/the rest of `quat` later:
+
+- **`mat4_mul` computed the reversed composition order.** The original
+  loop (`m.m[i][j] += a.m[i][k] * b.m[k][j]`) looks like the textbook
+  matrix-multiply formula, but given this layout's `m[col][row]`
+  convention, it actually computed standard `b*a`, not `a*b` — so
+  `mat4_mul(proj, mat4_mul(view, model))`, written expecting "model
+  applied first, then view, then proj," silently applied them in a
+  scrambled order instead. Caught by picking two non-commuting transforms
+  (a rotation and a translation) and tracing the actual loop by hand
+  against both possible orderings — the kind of check that's worth doing
+  for any matrix-composition code, not just this one, since both orderings
+  compile, both run, and only one is right. Fixed by swapping which
+  matrix's index goes where: `m.m[i][j] += b.m[i][k] * a.m[k][j]`.
+- **`mat4_rotate`'s third column had a copy-paste error.** `c2`'s third
+  component was written as `t*n.y*n.z + s*n.x` (an exact duplicate of
+  `c2`'s *second* component) instead of the diagonal term `t*n.z*n.z +
+  c`. Caught by re-deriving the Rodrigues' rotation formula independently
+  and checking it term-by-term against the shipped code, immediately
+  before relying on it to build the cube's model matrix — not by running
+  it and noticing the cube looked wrong, which would have been a much
+  less direct way to localize the mistake to one transcribed term.
+
+Both were caught *before* the cube was verified working, not discovered
+by the cube looking wrong and working backwards — worth noting because
+that's a meaningfully more reliable way to find this class of bug than
+visual inspection would have been, especially for someone without a
+screen to watch render in real time.
