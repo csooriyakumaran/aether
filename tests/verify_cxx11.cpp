@@ -12,7 +12,7 @@ int main()
     bytes b   = {0};
     str8  s   = {0};
     str8  lit = STR("probe");   /* str8{...} braced temporary -> C++11 */
-    u64   a   = (u64)ARENA_ALIGN(double);  /* alignof(double) */
+    u64   a   = (u64)AETHER_ALIGNOF_(double);  /* alignof(double) */
 
     vec3 v = {1.0f, 2.0f, 3.0f};
     f32  swizzled = v.r + v.xy.x;   /* exercises the anonymous-struct exception directly */

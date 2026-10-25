@@ -50,7 +50,7 @@ static void test_static_arena_roundtrip(void)
     Arena* a = arena_alloc(KB(4));
     ASSERT(a != NULL);
 
-    u32* x = (u32*)arena_push(a, sizeof(u32), ARENA_ALIGN(u32), ArenaZero_Force);
+    u32* x = (u32*)arena_push(a, sizeof(u32), AETHER_ALIGNOF_(u32), ArenaZero_Force);
     ASSERT(x != NULL);
     ASSERT(*x == 0);
     *x = 42;

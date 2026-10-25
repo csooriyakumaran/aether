@@ -58,7 +58,7 @@
   - AETHER_NO_ASSERT:          skips defining ASSERT if not already defined
   - AETHER_NO_ARRAY_COUNT:     skips defining ARRAY_COUNT if not already defined
   - AETHER_NO_NUMERIC_LIMITS:  skips defining *_MIN / *_MAX-style limits
-                               e.g., for I8/I16/I32/I64/U8/U16/U32/U64
+   e.g., for I8/I16/I32/I64/U8/U16/U32/U64
   - AETHER_NO_SIMD:            opts out of simd operations (e.g., for vec4)
 
 \*---------------------------------------------------------------------------*/
@@ -295,15 +295,15 @@ extern "C"
 #define AETHER_CACHE_LINE_SIZE 64
 
 #if AETHER_LANG_CPP
-    #define ARENA_ALIGN(T) alignof(T)
+    #define AETHER_ALIGNOF_(T) alignof(T)
 #else
-    #define ARENA_ALIGN(T) _Alignof(T)
+    #define AETHER_ALIGNOF_(T) _Alignof(T)
 #endif // AETHER_LANG_CPP
 
 #if AETHER_LANG_CPP
-    #define AETHER_LITERAL(T) T
+    #define AETHER_LITERAL_(T) T
 #else
-    #define AETHER_LITERAL(T) (T)
+    #define AETHER_LITERAL_(T) (T)
 #endif // AETHER_LANG_CPP
 
 #if AETHER_LANG_CPP
@@ -408,6 +408,8 @@ extern "C"
     #define MAX(a, b) AETHER_MAX_(a, b)
     #endif // MAX
 #endif // AETHER_NO_MINMAX
+
+#define AETHER_DEBUG_FILL 0xDD /* sentinal byte for released but valid memory */
 
 /*-------- T Y P E S --------------------------------------------------------*/
 
@@ -818,16 +820,16 @@ AETHER_INLINE void* arena_push_array_(Arena* arena, u64 elem_size, u64 align, u6
 }
 
 // default arena_push will respect zeroing policy controlled by ArenaFlags
-#define arena_push_t(arena, T) (T*)arena_push((arena), sizeof(T), ARENA_ALIGN(T), ArenaZero_FollowPolicy)
-#define arena_push_array(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), ARENA_ALIGN(T), (n), ArenaZero_FollowPolicy)
+#define arena_push_t(arena, T) (T*)arena_push((arena), sizeof(T), AETHER_ALIGNOF_(T), ArenaZero_FollowPolicy)
+#define arena_push_array(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), AETHER_ALIGNOF_(T), (n), ArenaZero_FollowPolicy)
 
 // explicitly force zeroing after push regardless of ArenaFlags
-#define arena_push_t_zero(arena, T) (T*)arena_push((arena), sizeof(T), ARENA_ALIGN(T), ArenaZero_Force)
-#define arena_push_array_zero(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), ARENA_ALIGN(T), (n), ArenaZero_Force)
+#define arena_push_t_zero(arena, T) (T*)arena_push((arena), sizeof(T), AETHER_ALIGNOF_(T), ArenaZero_Force)
+#define arena_push_array_zero(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), AETHER_ALIGNOF_(T), (n), ArenaZero_Force)
 
 // explicitly force no-zeroing after push regardless of ArenaFlags
-#define arena_push_t_nozero(arena, T) (T*)arena_push((arena), sizeof(T), ARENA_ALIGN(T), ArenaZero_Never)
-#define arena_push_array_nozero(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), ARENA_ALIGN(T), (n), ArenaZero_Never)
+#define arena_push_t_nozero(arena, T) (T*)arena_push((arena), sizeof(T), AETHER_ALIGNOF_(T), ArenaZero_Never)
+#define arena_push_array_nozero(arena, T, n) (T*)arena_push_array_((arena), sizeof(T), AETHER_ALIGNOF_(T), (n), ArenaZero_Never)
 
 // temporary arenas
 
@@ -838,6 +840,25 @@ typedef struct ArenaTemp {
 
 AETHER_API ArenaTemp arena_begin_temp(Arena* arena);
 AETHER_API void      arena_end_temp(ArenaTemp temp);
+
+/*-------- P O O L - A L L O C A T O R --------------------------------------*/
+
+typedef struct Pool
+{
+    Arena* arena;
+    void* free_head;
+    u64   slot_size;
+    u64   slot_align;
+    u64   capacity;
+    u64   taken;
+} Pool;
+
+AETHER_API Pool  pool_alloc(u64 slot_size, u64 slot_align, u64 reserve_count);
+AETHER_API u64   pool_slots_free(Pool* p);
+AETHER_API void* pool_take(Pool* p);            /* pop free_head, or bump a new slot from arena */
+AETHER_API void  pool_give(Pool* p, void* slot); /* push slot back onto free_head */
+AETHER_API void  pool_clear(Pool* p);
+AETHER_API void  pool_release(Pool* p);
 
 /*-------- R I N G / C I R C U L A R - B U F F E R S ------------------------*/
 
@@ -880,7 +901,7 @@ typedef struct str8 { const u8* data; u64 size; } str8;
 AETHER_INLINE str8 str8_from_view(view v){ str8 s = {v.data, v.size}; return s; }
 
 /*STRING LITERALS ONLY: decays silently on pointers */
-#define STR(s) (AETHER_LITERAL(str8){ (const u8*)(s), sizeof(s) - 1 })
+#define STR(s) (AETHER_LITERAL_(str8){ (const u8*)(s), sizeof(s) - 1 })
 
 #define STR8_ARG(s) ((int)((s).size)), ((const char*)((s).data))
 #define STR8_FMT "%.*s"
@@ -1887,14 +1908,13 @@ AETHER_API void arena_pop_to(Arena* arena, u64 pos)
     if (pos > arena->pos)               pos = arena->pos;
 
     if ((arena->flags & ArenaFlags_DebugFillOnClear) != 0)
-        memset((u8*)arena + pos, 0xDD, arena->pos - pos);
+        memset((u8*)arena + pos, AETHER_DEBUG_FILL, arena->pos - pos);
 
     if ((arena->flags & ArenaFlags_Decommit) != 0)
         arena_decommit_tail_(arena, pos);
 
     arena->pos = pos;
 }
-
 
 AETHER_API void arena_pop(Arena* arena, u64 amt)
 {
@@ -1925,6 +1945,93 @@ AETHER_API void arena_end_temp(ArenaTemp temp)
     if (!temp.arena) return;
     AETHER_ASSERT_(temp.pos <= temp.arena->pos);
     arena_pop_to(temp.arena, temp.pos);
+}
+
+/* ------------------------------------------------------------------------- */
+/* --- P O O L - A L L O C A T O R ----------------------------------------- */
+/* ------------------------------------------------------------------------- */
+
+AETHER_API Pool pool_alloc(u64 slot_size, u64 slot_align, u64 reserve_count)
+{
+
+    AETHER_ASSERT_(slot_size >= sizeof(void*));
+
+    u64 align = AETHER_MAX_(slot_align, AETHER_ALIGNOF_(void*));
+    u64 size  = align_forward_u64_(AETHER_MAX_(slot_size, sizeof(void*)), align);
+
+    Pool p = {0};
+    p.arena      = arena_alloc(reserve_count * size);
+    p.slot_size  = size;
+    p.slot_align = align;
+    p.capacity   = (p.arena->reserved_size - AETHER_ARENA_HEADER_SIZE) / size;
+
+    return p;
+}
+
+AETHER_API u64 pool_slots_free(Pool* p)
+{
+    if (!p) return 0;
+    return p->capacity - p->taken;
+}
+
+AETHER_API void* pool_take(Pool* p)
+{
+
+    if (!p) return NULL;
+
+    void* slot;
+    if (p->free_head)
+    {
+        slot = p->free_head;
+        void* next;
+        memcpy(&next, slot, sizeof(void*));
+        p->free_head = next;
+    } else {
+        slot = arena_push(p->arena, p->slot_size, p->slot_align, ArenaZero_Force);
+    }
+
+    if (slot) p->taken++;
+    return slot;
+
+}
+
+AETHER_API void pool_give(Pool* p, void* slot)
+{
+    if (!p) return;
+
+    AETHER_ASSERT_(slot != NULL);
+    AETHER_ASSERT_(p->taken > 0); /* a give() with nothing outstanding is almost certainly a double-give */
+
+    memcpy(slot, &p->free_head, sizeof(void*));
+    p->free_head = slot;
+#if AETHER_ENABLE_ASSERTS
+    memset((u8*)slot + sizeof(void*), AETHER_DEBUG_FILL, p->slot_size - sizeof(void*));
+#endif
+
+    p->taken--;
+}
+
+AETHER_API void pool_clear(Pool* p)
+{
+    if (!p) return;
+
+    arena_clear(p->arena);
+    p->free_head = NULL;
+    p->taken     = 0;
+
+
+}
+
+AETHER_API void pool_release(Pool* p)
+{
+    if (!p) return;
+    arena_release(p->arena);
+    p->arena      = NULL;
+    p->free_head  = NULL;
+    p->slot_size  = 0;
+    p->slot_align = 0;
+    p->capacity   = 0;
+    p->taken      = 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2993,7 +3100,7 @@ AETHER_API b8 args_has_option(int argc, char** argv, str8 name, str8 alias, str8
 AETHER_API b8 args_parse(int argc, char** argv, ArgSpec* specs, u64 count, Arena* arena, str8* out_err)
 {
     u64 next_pos = 0;
-    if (out_err) *out_err = AETHER_LITERAL(str8){0};
+    if (out_err) *out_err = AETHER_LITERAL_(str8){0};
     for (u64 k = 0; k < count; ++k) specs[k].was_set = false;
 
     for (int i = 1; i < argc; ++i)
@@ -3163,7 +3270,7 @@ AETHER_API b8 args_parse(int argc, char** argv, ArgSpec* specs, u64 count, Arena
 
 AETHER_API b8 args_validate(ArgSpec* specs, u64 count, Arena* arena, str8* out_err)
 {
-    if (out_err) *out_err = AETHER_LITERAL(str8){0};
+    if (out_err) *out_err = AETHER_LITERAL_(str8){0};
 
     b8 seen_optional_positional = false;
 
@@ -3442,7 +3549,7 @@ AETHER_API b8 file_stream_close(FileStream* fs)
 AETHER_API str8 file_stream_fmt(FileStream* fs, u64 cap, const char* fmt, ...)
 {
     bytes dst = file_stream_reserve(fs, cap);
-    if (!dst.data) return AETHER_LITERAL(str8){0};
+    if (!dst.data) return AETHER_LITERAL_(str8){0};
     if (dst.size > cap) dst.size = cap; /* cap bounds this record regardless of how much slack reserve() returned */
 
     va_list args;

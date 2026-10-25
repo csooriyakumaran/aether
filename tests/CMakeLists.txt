@@ -21,6 +21,28 @@ foreach(case ${ARENA_TEST_CASES})
     add_test(NAME arena_${case} COMMAND test_arena ${case})
 endforeach()
 
+add_executable(test_pool
+    test_pool.c
+)
+
+target_link_libraries(test_pool
+    PRIVATE
+        aether::aether
+)
+
+set(POOL_TEST_CASES
+    alloc_basic take_single_slot_usable give_take_reuses_same_address
+    give_multiple_lifo_order take_beyond_recycled_grows_fresh
+    alignment_of_sequential_fresh_slots clear_resets_arena_and_free_list
+    capacity_reflects_real_reservation_and_exhausts_cleanly
+    slots_free_tracks_taken give_poisons_remainder_in_debug
+    double_give_release_mode_tradeoff release_null_is_safe
+)
+
+foreach(case ${POOL_TEST_CASES})
+    add_test(NAME pool_${case} COMMAND test_pool ${case})
+endforeach()
+
 add_executable(test_strings
     test_strings.c
 )

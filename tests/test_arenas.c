@@ -141,10 +141,10 @@ static void test_push_alignment(void)
     (void)a; (void)b; (void)c; /* just de-align pos before the next push */
 
     u64* d = arena_push_t(arena, u64);
-    ASSERT(((uintptr_t)d % ARENA_ALIGN(u64)) == 0);
+    ASSERT(((uintptr_t)d % AETHER_ALIGNOF_(u64)) == 0);
 
     f64* e = arena_push_array(arena, f64, 16);
-    ASSERT(((uintptr_t)e % ARENA_ALIGN(f64)) == 0);
+    ASSERT(((uintptr_t)e % AETHER_ALIGNOF_(f64)) == 0);
 
     arena_release(arena);
 }
