@@ -34,6 +34,7 @@ Two companion single-header modules build directly on top of aether, in the same
   - [File Streams](#file-streams)
   - [Use Case: Nested Scratch Arenas in a Numerical Kernel](#use-case-nested-scratch-arenas-in-a-numerical-kernel)
   - [Use Case: String allocations](#use-case-string-allocations)
+  - [Memory Pool](#memory-pool)
   - [CLI Arguments](#cli-arguments)
   - [Atomics](#atomics)
   - [Timers](#timers)
@@ -468,6 +469,65 @@ void string_example(void)
     arena_clear(arena);   /* or arena_pop_to(arena, mark) if you saved a mark */
     arena_release(arena); /* release the reserved region back to the OS */
 }
+```
+
+## Memory Pool
+
+For objects created and destroyed in arbitrary order — not the LIFO-only pattern `arena_pop`/`arena_pop_to` require — AETHER provides `Pool`: a fixed-size slot allocator with O(1) allocate (`pool_take`) and free (`pool_give`), backed by a free list threaded through the freed slots' own memory rather than a separate tracking structure.
+
+> [!NOTE]
+> A `Pool` owns its own backing `Arena` outright, created internally by `pool_alloc` — it never borrows a caller-managed arena, since anything else popping that arena could silently invalidate an outstanding pool slot with no diagnostic. Capacity is fixed at creation: `pool_take` returns `NULL` once every slot is taken and none have been given back, rather than growing further. A double-`give` (`give`ing the same slot twice) is caught by an assert in debug builds, but is not a safe no-op in release — see `docs/pool-design.md` for why that's a deliberate, not-yet-revisited tradeoff.
+
+```c
+typedef struct Pool
+{
+    Arena* arena;
+    void*  free_head;
+    u64    slot_size;
+    u64    slot_align;
+    u64    capacity;   /* total slots the reservation can hold */
+    u64    taken;      /* currently outstanding (taken but not yet given) slots */
+} Pool;
+```
+
+### API
+
+| FUNCTION | DESCRIPTION |
+| --- | --- |
+| `pool_alloc(slot_size, slot_align, reserve_count)` | Reserve a backing arena sized for at least `reserve_count` slots (rounded up to page granularity) and return the `Pool` by value. `slot_size` is floored to `sizeof(void*)` and padded to a multiple of `slot_align`; `slot_align` is floored to `alignof(void*)` — both regardless of what was requested, since the free list needs the room and the alignment either way. |
+| `pool_take(p)` | O(1): returns a recycled slot if the free list has one, otherwise carves a fresh slot from the reservation. `NULL` once exhausted and nothing has been given back. |
+| `pool_give(p, slot)` | O(1): returns `slot` to the free list for reuse. `slot` must have come from `pool_take` on this same pool. |
+| `pool_slots_free(p)` | `capacity - taken` — how many more slots `pool_take` can hand out before the reservation is exhausted. |
+| `pool_clear(p)` | Resets the pool to empty — same reservation, every slot (taken or free) forgotten at once. The caller must not still be using any previously-taken slot afterward, same contract `arena_clear` already has. |
+| `pool_release(p)` | Releases the pool's backing memory back to the OS. `p` itself is left zeroed (every field reads as empty), not just dangling. |
+
+A connection pool that opens and closes connections in whatever order clients happen to disconnect — exactly the pattern `Arena` can't reclaim cleanly, since the connection that closes first isn't necessarily the one that was opened first:
+
+```c
+typedef struct Connection
+{
+    u64 socket_handle;
+    u64 last_active_ms;
+} Connection;
+
+Pool connections = pool_alloc(sizeof(Connection), _Alignof(Connection), 64);
+
+Connection* a = (Connection*)pool_take(&connections);
+Connection* b = (Connection*)pool_take(&connections);
+Connection* c = (Connection*)pool_take(&connections);
+(void)a; (void)c;
+
+/* b disconnects first, even though it wasn't opened last -- arena_pop
+   couldn't reclaim this cleanly since a and c are still live */
+pool_give(&connections, b);
+
+/* the next take() reuses b's slot rather than growing the pool */
+Connection* d = (Connection*)pool_take(&connections);
+ASSERT(d == b);
+
+printf("%llu of %llu slots free\n", pool_slots_free(&connections), connections.capacity);
+
+pool_release(&connections);   /* connections.arena == NULL afterward */
 ```
 
 ## CLI Arguments
