@@ -317,28 +317,63 @@ A mapped view is **not** owned by any arena: `arena_pop_to` / `arena_clear` do n
 
 ## File Streams
 
-For high-frequency small writes -- log lines, telemetry rows, incremental report output -- one `file_write` call per line means one OS write syscall per line. `FileStream` batches writes into a caller-owned buffer and only touches the file when that buffer fills or the stream is closed.
+`FileStream` keeps one file open for a series of writes. It has two modes, chosen by whether you give it a buffer:
+
+- **Buffered:** writes are staged in a caller-owned buffer and reach the file when the buffer fills, on `flush`, or on `close`. Use this for many small writes -- log lines, telemetry rows, incremental report output -- where one `file_write` per line would cost one OS write per line.
+- **Direct:** no buffer; every write goes straight to the OS before the call returns. Use this for a few large writes, or when each write should reach the OS immediately.
+
+Either way, the API is the same: `write` for raw bytes, `write_fmt` for formatted text.
 
 ```c
 typedef struct FileStream
 {
     void* handle;
-    u8*   buf;    /* caller-owned */
-    u64   len;
-    u64   cap;
-    b8    err;    /* set by the most recent OS write attempt; see file_stream_ok */
+    u8*   buf;    /* caller-owned, or NULL in direct mode */
+    u64   len;    /* bytes staged in buf, not yet written */
+    u64   cap;    /* buffer capacity; 0 in direct mode */
+    b8    err;    /* sticky: set by the first failed or dropped write; see file_stream_ok */
 } FileStream;
 ```
+
+### Choosing a mode
+
+| MODE | OPEN WITH | BEHAVIOR |
+| --- | --- | --- |
+| Buffered | `file_stream_open(path, buf, sizeof(buf))` | Writes are copied into `buf`. A write that doesn't fit flushes what's staged first. A single write of `cap` bytes or more flushes what's staged, then goes straight to the file, skipping the copy. |
+| Direct | `file_stream_open(path, NULL, 0)` | Every write is one OS write. `flush` has nothing to do. |
+
+- The buffer is owned by the caller and must outlive the stream. A stack array is fine when the stream lives inside one function; take it from an arena when the stream outlives that function.
+- A buffer with `cap == 0` counts as no buffer (direct mode). A `NULL` buffer with a nonzero `cap` is a caller error: it asserts in debug builds and falls back to direct mode.
+- "Reaches the OS" means handed to the OS file cache: it survives your process crashing, not a power loss.
+- Pass a stream by pointer. A copy shares the handle and buffer with the original.
 
 ### API
 
 | FUNCTION | DESCRIPTION |
 | --- | --- |
-| `file_stream_open(path, buf, buf_cap)` | Create/truncate `path` and bind it to a caller-owned buffer. `buf` must outlive the stream. |
-| `file_stream_valid(fs)` / `file_stream_ok(fs)` | `valid` is `false` if `open` failed to create the file at all -- every other call on an invalid stream stays a safe no-op rather than crashing. `ok` is `false` if the *most recent* OS write attempt (from `flush`, `close`, or an auto-flush inside `reserve`/`fmt`) failed -- check it after a batch of writes instead of threading a `b8` through every call. |
-| `file_stream_reserve(fs, len)` / `file_stream_commit(fs, len)` | Two-phase raw write. `reserve` flushes automatically if `len` bytes aren't already free, then hands back *everything* currently free in the buffer, which can be more than `len`; write into it, then `commit` the number of bytes actually used. |
-| `file_stream_fmt(fs, cap, fmt, ...)` | `printf`-style convenience over `reserve`/`commit`. Unlike `reserve`, `cap` here is a hard ceiling: the formatted result is clamped to `cap` bytes regardless of how much slack the buffer actually has, so one call can never silently consume the rest of the buffer. |
-| `file_stream_flush(fs)` / `file_stream_close(fs)` | Write the buffered bytes to disk now. Both return `b8`; a failed flush leaves the unwritten bytes in the buffer instead of discarding them. `close` flushes, then releases the OS handle regardless of whether that flush succeeded. |
+| `file_stream_open(path, buf, buf_cap)` | Create or truncate `path`. Pass a buffer for buffered mode, or `NULL, 0` for direct mode. If the file can't be opened (or `path` is `NULL`), returns a failed stream: `valid` and `ok` are both `false`, and it holds no reference to `buf`. |
+| `file_stream_write(fs, src, len)` | Write `len` bytes, in call order relative to every other write. Returns `false` on failure. A zero-length write succeeds, even with a `NULL` `src`; a `NULL` `src` with a nonzero `len` fails. |
+| `file_stream_write_fmt(fs, cap, fmt, ...)` | `printf`-style write. `cap` bounds one record including the NUL, so at most `cap - 1` bytes are written. `cap` is also clamped to the buffer size (buffered) or to `AETHER_FILE_STREAM_FMT_SCRATCH_SIZE` (direct, default 1024, overridable with `#define`). Longer output is truncated, which is not a failure. Returns the number of bytes written, or `0` on failure; empty output also returns `0`, so use `ok` to tell them apart. |
+| `file_stream_flush(fs)` | Hand every staged byte to the OS now. Succeeds immediately with nothing staged, which is always the case in direct mode. On failure the bytes stay in the buffer and the stream is marked failed. |
+| `file_stream_close(fs)` | Flush, release the OS handle, and clear the stream. Returns `false` if *any* write in the stream's life failed, not just the final flush. Safe to call twice; the second call returns the same result. |
+| `file_stream_ok(fs)` | `false` once any write has failed or been dropped. Lets you check once after a batch instead of checking every call. |
+| `file_stream_valid(fs)` | `true` while the stream holds an open file: `false` after a failed open and after `close`. |
+
+### Errors
+
+Errors are sticky. The first failed or dropped write marks the stream failed, and from then on:
+
+- every `write` returns `false` and every `write_fmt` returns `0`, without touching the file;
+- `flush` returns `false` and doesn't retry;
+- `ok` and `close` report `false`.
+
+After a failed OS write there's no way to know how much of it reached the file, so writing more could produce a file that looks complete but isn't. Bytes still in the buffer when the stream fails are discarded at `close`.
+
+A *dropped* write is one the stream can't accept: a write on a stream that never opened, one that's already closed, or a zero-initialized `FileStream`. It counts as a failure, so it shows up in `ok` instead of disappearing silently. A `NULL` `fs` makes every call return `false` (or `0`) instead of crashing.
+
+### Examples
+
+Buffered log, checked once at the end:
 
 ```c
 u8 buf[4096];
@@ -347,26 +382,24 @@ if (!file_stream_valid(&log)) { /* path not writable */ }
 
 for (int step = 0; step < n_steps; step++)
 {
-    file_stream_fmt(&log, 64, "step %d: residual = %e\n", step, residual[step]);
-}
-
-if (!file_stream_ok(&log))
-{
-    fprintf(stderr, "run.log: a write failed mid-stream, some lines may be missing\n");
+    file_stream_write_fmt(&log, 64, "step %d: residual = %e\n", step, residual[step]);
+    if (!file_stream_ok(&log)) break;   /* optional: stop early instead of formatting into a failed stream */
 }
 
 if (!file_stream_close(&log))
 {
-    fprintf(stderr, "run.log: final flush failed, last buffered lines may be lost\n");
+    fprintf(stderr, "run.log: a write failed, the file is incomplete\n");
 }
 ```
 
-`reserve`/`commit` without `fmt` is the lower-level escape hatch, for payloads that aren't a format string -- a binary record, or an already-built `str8`:
+Direct mode for a few large binary writes, with no buffer to set up:
 
 ```c
-bytes dst = file_stream_reserve(&log, record.size);
-memcpy(dst.data, record.data, record.size);
-file_stream_commit(&log, record.size);
+FileStream out = file_stream_open("field.bin", NULL, 0);
+file_stream_write(&out, &header, sizeof(header));
+file_stream_write(&out, rho, n * sizeof(f64));
+file_stream_write(&out, u,   n * sizeof(f64));
+if (!file_stream_close(&out)) { /* the file is incomplete */ }
 ```
 
 ## Use Case: Nested Scratch Arenas in a Numerical Kernel

@@ -95,9 +95,17 @@ target_link_libraries(test_files
 set(FILE_TEST_CASES
     write_read_roundtrip write_truncates write_failure read_missing
     map_roundtrip map_missing
-    stream_write_roundtrip stream_fmt_roundtrip stream_auto_flush_on_full
-    stream_fmt_truncation stream_fmt_cap_is_ceiling stream_reserve_slack
-    stream_flush_empty_is_noop stream_open_failure stream_ok_write_failure
+    stream_open_truncates stream_open_failure stream_open_null_path
+    stream_write_roundtrip stream_auto_flush_on_full stream_write_large_goes_direct
+    stream_write_zero_len stream_write_null_src stream_mixed_writes_keep_order
+    stream_direct_roundtrip stream_direct_zero_cap_buffer
+    stream_fmt_roundtrip stream_fmt_truncation stream_fmt_cap_is_ceiling
+    stream_fmt_cap_clamped_to_buffer stream_fmt_flushes_when_full
+    stream_fmt_direct_truncation stream_fmt_zero_output
+    stream_flush_empty_is_noop stream_flush_writes_staged
+    stream_close_idempotent stream_write_after_close
+    stream_zeroed_struct stream_null_fs
+    stream_ok_write_failure stream_os_failure_paths
 )
 
 foreach(case ${FILE_TEST_CASES})

@@ -1075,24 +1075,40 @@ AETHER_API u64   file_write(const char* path, const void* src, u64 len);
 AETHER_API view  file_map(const char* path);
 AETHER_API void  file_unmap(view map);
 
-/* buffered direct write to open file handle */
+/* FileStream: incremental writes to a file opened for writing (created or truncated).
+ *   - Buffered (buf != NULL, cap > 0): writes are staged in the caller-owned buffer
+ *     and reach the file when it fills, on flush, or on close. Bytes in the 
+ *     buffer that haven't landed in the file get lost if a failure occurs before
+ *     a flush can happen. 
+ *   - Direct (buf == NULL or cap == 0): every write goes straight to the OS.
+ *     Asserts buf != NULL || cap == 0 in debug builds since a non-zero cap and
+ *     null buffer is likely a caller error or bug. 
+ *   - Errors are sticky: once a write fails or is dropped, every later write is a
+ *     no-op and ok()/close() report false. Check ok() once after a batch.
+ */
 typedef struct FileStream
 {
     void* handle;
-    u8*   buf;    /* caller-owned */
+    u8*   buf;    /* caller-owned or NULL */
     u64   len;
     u64   cap;
     b8    err;
 } FileStream;
 
+/* if no caller-owned buffer is provided, write_fmt falls back to a stack-
+ * allocated buffer of u8[AETHER_FILE_STREAM_FMT_SCRATCH_SIZE] for building
+ * the formatted string */
+#ifndef AETHER_FILE_STREAM_FMT_SCRATCH_SIZE
+    #define AETHER_FILE_STREAM_FMT_SCRATCH_SIZE 1024
+#endif
+
 AETHER_API FileStream file_stream_open(const char* path, u8* buf, u64 buf_cap);
+AETHER_API b8         file_stream_close(FileStream* fs);
 AETHER_API b8         file_stream_ok(FileStream* fs);
 AETHER_API b8         file_stream_valid(FileStream* fs);
-AETHER_API bytes      file_stream_reserve(FileStream* fs, u64 len);
-AETHER_API void       file_stream_commit(FileStream* fs, u64 len); 
 AETHER_API b8         file_stream_flush(FileStream* fs);
-AETHER_API b8         file_stream_close(FileStream* fs);
-AETHER_API str8       file_stream_fmt(FileStream* fs, u64 cap, const char* fmt, ...);
+AETHER_API b8         file_stream_write(FileStream* fs, const void* src, u64 len);
+AETHER_API u64        file_stream_write_fmt(FileStream* fs, u64 cap, const char* fmt, ...);
 
 
 /*-------- T I M E R S ------------------------------------------------------*/
@@ -3040,15 +3056,15 @@ internal str8 args_default_metavar_(ArgKind kind)
     switch (kind)
     {
         case ArgKind_Str:  return STR("STRING"); 
-        case ArgKind_U8:   return STR("U8"); 
-        case ArgKind_U16:  return STR("U16"); 
-        case ArgKind_U32:  return STR("U32"); 
-        case ArgKind_U64:  return STR("U64"); 
-        case ArgKind_I8:   return STR("I8"); 
-        case ArgKind_I16:  return STR("I16"); 
-        case ArgKind_I32:  return STR("I32"); 
-        case ArgKind_I64:  return STR("I64"); 
-        case ArgKind_F64:  return STR("FLOAT"); 
+        case ArgKind_U8:   return STR("U8");
+        case ArgKind_U16:  return STR("U16");
+        case ArgKind_U32:  return STR("U32");
+        case ArgKind_U64:  return STR("U64");
+        case ArgKind_I8:   return STR("I8");
+        case ArgKind_I16:  return STR("I16");
+        case ArgKind_I32:  return STR("I32");
+        case ArgKind_I64:  return STR("I64");
+        case ArgKind_F64:  return STR("FLOAT");
         default:           return STR("");
     }
 }
@@ -3483,82 +3499,133 @@ AETHER_API void file_unmap(view map)
     os_file_unmap(map.data, map.size);
 }
 
+internal b8 file_stream_live_(FileStream* fs)
+{
+    return fs && fs->handle && !fs->err;
+}
+
+ /* before each write, checks for a healthy stream or previous error and skips
+  * subsequent writes if either are caught. */
+internal b8 file_stream_guard_write_(FileStream* fs)
+{
+    if (!fs) return false;
+    if (!fs->handle || fs->err) { fs->err = true; return false; }
+    return true;
+}
+
+/* Make room for len bytes, flushing first if they don't fit.
+ * Callers ensure a live, buffered stream and len <= cap */
+internal u8* file_stream_reserve_(FileStream* fs, u64 len)
+{
+    AETHER_ASSERT_(file_stream_live_(fs) && fs->buf && len <= fs->cap);
+    if (len > fs->cap - fs->len && !file_stream_flush(fs)) return NULL;
+    return fs->buf + fs->len;
+}
+
 AETHER_API FileStream file_stream_open(const char* path, u8* buf, u64 buf_cap)
 {
+    /* passing NULL buf with a non-zero cap is likely a bug */
+    AETHER_ASSERT_(buf != NULL || buf_cap == 0);
+
     FileStream fs = {0};
+    fs.err = true;
+
+    if (!path) return fs;
     fs.handle = os_file_open_for_write(path);
-    fs.err = fs.handle == NULL;
-    fs.buf = buf;
-    fs.cap = buf_cap;
+    if (!fs.handle) return fs;
+
+    if (buf && buf_cap) { fs.buf = buf; fs.cap = buf_cap; } /* direct mode otherwise */
+    fs.err = false;
+
     return fs;
+}
+
+AETHER_API b8 file_stream_close(FileStream* fs)
+{
+    if (!fs) return false;
+    file_stream_flush(fs); /* a failure sets err; does nothing on dead stream */
+    if (fs->handle) os_file_close(fs->handle);
+    fs->handle = NULL;
+    fs->buf    = NULL;
+    fs->len    = 0;
+    fs->cap    = 0;
+
+    return !fs->err;
 }
 
 AETHER_API b8 file_stream_ok(FileStream* fs)
 {
+    if (!fs) return false;
     return !fs->err;
 }
 
 AETHER_API b8 file_stream_valid(FileStream* fs)
 {
+    if (!fs) return false;
     return fs->handle != NULL;
-}
-
-AETHER_API bytes file_stream_reserve(FileStream* fs, u64 len)
-{ 
-    /* a single write can never need more than the stream's own buffer capacity */
-    AETHER_ASSERT_(len <= fs->cap);
-
-    bytes result = {0};
-
-    /* flush if needed -- on failed flush return {0} */
-    if (fs->len + len > fs->cap && !file_stream_flush(fs))
-        return result;
-
-    result.data = fs->buf + fs->len;
-    result.size = fs->cap - fs->len;
-    return result;
-}
-
-AETHER_API void file_stream_commit(FileStream* fs, u64 len)
-{
-    AETHER_ASSERT_(len <= fs->cap - fs->len);
-    fs->len += len;
 }
 
 AETHER_API b8 file_stream_flush(FileStream* fs)
 {
-    if (!fs->handle || fs->len == 0) return true;
-    fs->err = !os_file_write(fs->handle, fs->buf, fs->len);
-    if (!fs->err) fs->len = 0;
-    return !fs->err;
+    if (!file_stream_live_(fs)) return false;
+    if (fs->len == 0) return true;
+
+    /* if write fails, set the error flag, but don't reset it if already set */
+    if (!os_file_write(fs->handle, fs->buf, fs->len)) { fs->err = true; return false;}
+
+    fs->len = 0;
+    return true;
 }
 
-AETHER_API b8 file_stream_close(FileStream* fs)
+AETHER_API b8 file_stream_write(FileStream* fs, const void* src, u64 len)
 {
+    if (!file_stream_guard_write_(fs)) return false;
+    if (len == 0) return true;
+    if (!src) { fs->err = true; return false; }
 
-    /* returns false to indicate final flush failure -- still closes handle */
-    b8 ok = file_stream_flush(fs);
+    if (len >= fs->cap) /* direct mode, or too big for the buffer */
+    {
+        if (!file_stream_flush(fs)) return false; /* queued bytes written first to keep order */
+        if (!os_file_write(fs->handle, src, len)) { fs->err = true; return false; }
+        return true;
+    }
 
-    if (fs->handle) os_file_close(fs->handle);
-    fs->handle = NULL;
-
-    return ok;
-
+    u8* dst = file_stream_reserve_(fs, len);
+    if (!dst) return false;
+    memcpy(dst, src, len);
+    fs->len += len;
+    return true;
 }
 
-AETHER_API str8 file_stream_fmt(FileStream* fs, u64 cap, const char* fmt, ...)
+AETHER_API u64 file_stream_write_fmt(FileStream* fs, u64 cap, const char* fmt, ...)
 {
-    bytes dst = file_stream_reserve(fs, cap);
-    if (!dst.data) return AETHER_LITERAL_(str8){0};
-    if (dst.size > cap) dst.size = cap; /* cap bounds this record regardless of how much slack reserve() returned */
+    if (!file_stream_guard_write_(fs)) return 0;
+
+    b8 direct = (fs->cap == 0);
+    u8 scratch[AETHER_FILE_STREAM_FMT_SCRATCH_SIZE]; /* direct write mode has no buffer to format into */
+    bytes dst;
+
+    if (direct)
+    {
+        dst.data = scratch;
+        dst.size = (cap < sizeof(scratch)) ? cap : sizeof(scratch);
+    } else {
+        if (cap > fs->cap) cap = fs->cap; /* a record can never be bigger than the buffer */
+        u8* p = file_stream_reserve_(fs, cap);
+        if (!p) return 0;
+        dst.data = p;
+        dst.size = cap;
+    }
 
     va_list args;
     va_start(args, fmt);
-    str8 result = str8_fmtv_(dst, fmt, args);
+    str8 s = str8_fmtv_(dst, fmt, args);
     va_end(args);
 
-    file_stream_commit(fs, result.size);
-    return result;
+    if (direct) { if (!file_stream_write(fs, s.data, s.size)) { return 0; } }
+    else        { fs->len += s.size; }
+
+    return s.size;
 }
 
 /* ------------------------------------------------------------------------- */
