@@ -533,6 +533,32 @@ static void test_stream_fmt_zero_output(void)
     remove(path);
 }
 
+static void test_stream_fmt_null_fmt(void)
+{
+    SECTION("file_stream_write_fmt: a NULL format fails in both modes, before anything is flushed");
+
+    const char* path = "aether_test_stream_fmt_null.tmp";
+
+    u8 buf[16];
+    FileStream fs = file_stream_open(path, buf, sizeof(buf));
+    ASSERT(file_stream_valid(&fs));
+    ASSERT(file_stream_write(&fs, "ab", 2));           /* staged */
+    ASSERT(file_stream_write_fmt(&fs, 16, NULL) == 0); /* cap == buffer size: reserving would flush */
+    ASSERT(fs.len == 2);                               /* rejected before reserving */
+    ASSERT(!file_stream_ok(&fs));
+    ASSERT(!file_stream_close(&fs));
+    ASSERT(file_contents_eq(path, "", 0));             /* staged bytes are discarded on a failed stream */
+
+    FileStream fd = file_stream_open(path, NULL, 0);
+    ASSERT(file_stream_valid(&fd));
+    ASSERT(file_stream_write_fmt(&fd, 8, NULL) == 0);
+    ASSERT(!file_stream_ok(&fd));
+    ASSERT(!file_stream_close(&fd));
+    ASSERT(file_contents_eq(path, "", 0));
+
+    remove(path);
+}
+
 static void test_stream_flush_empty_is_noop(void)
 {
     SECTION("file_stream_flush: nothing buffered -> succeeds without touching the file");
@@ -742,6 +768,7 @@ static TestCase g_cases[] = {
     {"stream_fmt_flushes_when_full",     test_stream_fmt_flushes_when_full},
     {"stream_fmt_direct_truncation",     test_stream_fmt_direct_truncation},
     {"stream_fmt_zero_output",           test_stream_fmt_zero_output},
+    {"stream_fmt_null_fmt",              test_stream_fmt_null_fmt},
     {"stream_flush_empty_is_noop",       test_stream_flush_empty_is_noop},
     {"stream_flush_writes_staged",       test_stream_flush_writes_staged},
     {"stream_close_idempotent",          test_stream_close_idempotent},

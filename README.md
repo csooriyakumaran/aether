@@ -353,7 +353,7 @@ typedef struct FileStream
 | --- | --- |
 | `file_stream_open(path, buf, buf_cap)` | Create or truncate `path`. Pass a buffer for buffered mode, or `NULL, 0` for direct mode. If the file can't be opened (or `path` is `NULL`), returns a failed stream: `valid` and `ok` are both `false`, and it holds no reference to `buf`. |
 | `file_stream_write(fs, src, len)` | Write `len` bytes, in call order relative to every other write. Returns `false` on failure. A zero-length write succeeds, even with a `NULL` `src`; a `NULL` `src` with a nonzero `len` fails. |
-| `file_stream_write_fmt(fs, cap, fmt, ...)` | `printf`-style write. `cap` bounds one record including the NUL, so at most `cap - 1` bytes are written. `cap` is also clamped to the buffer size (buffered) or to `AETHER_FILE_STREAM_FMT_SCRATCH_SIZE` (direct, default 1024, overridable with `#define`). Longer output is truncated, which is not a failure. Returns the number of bytes written, or `0` on failure; empty output also returns `0`, so use `ok` to tell them apart. |
+| `file_stream_write_fmt(fs, cap, fmt, ...)` | `printf`-style write; gcc and clang check the arguments against `fmt` at compile time (see [format checking](#format-checking)). `cap` bounds one record including the NUL, so at most `cap - 1` bytes are written. `cap` is also clamped to the buffer size (buffered) or to `AETHER_FILE_STREAM_FMT_SCRATCH_SIZE` (direct, default 1024, overridable with `#define`; this stack buffer is only used in direct mode). Longer output is truncated, which is not a failure. A `NULL` `fmt` fails, like a `NULL` `src`. Returns the number of bytes written, or `0` on failure; empty output also returns `0`, so use `ok` to tell them apart. |
 | `file_stream_flush(fs)` | Hand every staged byte to the OS now. Succeeds immediately with nothing staged, which is always the case in direct mode. On failure the bytes stay in the buffer and the stream is marked failed. |
 | `file_stream_close(fs)` | Flush, release the OS handle, and clear the stream. Returns `false` if *any* write in the stream's life failed, not just the final flush. Safe to call twice; the second call returns the same result. |
 | `file_stream_ok(fs)` | `false` once any write has failed or been dropped. Lets you check once after a batch instead of checking every call. |
@@ -503,6 +503,23 @@ void string_example(void)
     arena_release(arena); /* release the reserved region back to the OS */
 }
 ```
+
+### Format checking
+
+`str8_fmt`, `str8_push_fmt`, `c_str_push_fmt`, `str8_list_push_fmt` and
+`file_stream_write_fmt` are declared printf-like, so gcc and clang check each
+call's arguments against a literal format string (`-Wformat`, part of `-Wall`);
+MSVC checks them under `/analyze`. Two mistakes it catches that are otherwise
+undefined behavior at run time:
+
+- a `str8` passed to `%s`: a `str8` is a struct, not a `char*`. Print it with
+  `STR8_FMT` / `STR8_ARG`, which also casts the length to the `int` that `%.*s`
+  expects.
+- a `u64` passed to `%d`: `u64` is `unsigned long long` on every platform, so
+  `%llu` is always the right specifier.
+
+A format that isn't a string literal can't be checked. clang warns when one is
+passed with no arguments, even without warning flags; write `"%s", msg` instead.
 
 ## Memory Pool
 

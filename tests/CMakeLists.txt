@@ -101,7 +101,7 @@ set(FILE_TEST_CASES
     stream_direct_roundtrip stream_direct_zero_cap_buffer
     stream_fmt_roundtrip stream_fmt_truncation stream_fmt_cap_is_ceiling
     stream_fmt_cap_clamped_to_buffer stream_fmt_flushes_when_full
-    stream_fmt_direct_truncation stream_fmt_zero_output
+    stream_fmt_direct_truncation stream_fmt_zero_output stream_fmt_null_fmt
     stream_flush_empty_is_noop stream_flush_writes_staged
     stream_close_idempotent stream_write_after_close
     stream_zeroed_struct stream_null_fs

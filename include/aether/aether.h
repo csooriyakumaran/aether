@@ -58,7 +58,7 @@
   - AETHER_NO_ASSERT:          skips defining ASSERT if not already defined
   - AETHER_NO_ARRAY_COUNT:     skips defining ARRAY_COUNT if not already defined
   - AETHER_NO_NUMERIC_LIMITS:  skips defining *_MIN / *_MAX-style limits
-   e.g., for I8/I16/I32/I64/U8/U16/U32/U64
+                               e.g., for I8/I16/I32/I64/U8/U16/U32/U64
   - AETHER_NO_SIMD:            opts out of simd operations (e.g., for vec4)
 
 \*---------------------------------------------------------------------------*/
@@ -88,6 +88,13 @@
 
 #if !(AETHER_COMPILER_MSVC || AETHER_COMPILER_CLANG || AETHER_COMPILER_GCC)
     #error "AETHER: unsupported compiler"
+#endif
+
+// TOOL-CHAIN / ENVIRONMENT
+#if defined(__MINGW32__)
+    #define AETHER_ENV_MINGW 1
+#else
+    #define AETHER_ENV_MINGW 0
 #endif
 
 // OS
@@ -218,8 +225,30 @@
 
 #if AETHER_COMPILER_MSVC
     #define AETHER_INLINE static __forceinline
+    #define AETHER_NOINLINE __declspec(noinline)
 #else
     #define AETHER_INLINE static inline __attribute__((always_inline))
+    #define AETHER_NOINLINE __attribute__((noinline))
+#endif
+
+/* printf-style format checking on aether's _fmt functions.
+ *  AETHER_PRINTF(fmt_idx, first_arg): 1-based parameter indices; first_arg 
+ *    is 0 for functions that take a va_list. Suffix on declarations, prefix
+ *    on definitions that have no separate declaration (e.g., internal)
+ *  AETHER_FMT_STR: on the format paramter in both declaration and
+ *    definition (MSVC SAL, checked under /analyze).
+ *  __MINGW_PRINTF_FORMAT comes from <stdio.h>, included below; macro bodies
+ *    expand at their first use, which comes after that include */
+#if AETHER_COMPILER_MSVC
+    #include <sal.h>
+    #define AETHER_PRINTF(fmt_idx, first_arg)
+    #define AETHER_FMT_STR _Printf_format_string_
+#elif AETHER_ENV_MINGW
+    #define AETHER_PRINTF(fmt_idx, first_arg) __attribute__((format(__MINGW_PRINTF_FORMAT, fmt_idx, first_arg)))
+    #define AETHER_FMT_STR
+#else
+    #define AETHER_PRINTF(fmt_idx, first_arg) __attribute__((format(printf, fmt_idx, first_arg)))
+    #define AETHER_FMT_STR
 #endif
 
 #if defined(AETHER_NO_SIMD)
@@ -955,9 +984,9 @@ AETHER_API char*     c_str(Arena* arena, str8 s);
 AETHER_API char*     c_str_push_copy(Arena* arena, const char* src);
 
 // --- formatting ---
-AETHER_API str8      str8_fmt(bytes dst, const char* fmt, ...); /* dst.size is the buffer capacity, not valid-data length */
-AETHER_API str8      str8_push_fmt(Arena* arena, const char* fmt, ...);
-AETHER_API char*     c_str_push_fmt(Arena* arena, const char* fmt, ...);
+AETHER_API str8      str8_fmt(bytes dst, AETHER_FMT_STR const char* fmt, ...) AETHER_PRINTF(2, 3); /* dst.size is the buffer capacity, not valid-data length */
+AETHER_API str8      str8_push_fmt(Arena* arena, AETHER_FMT_STR const char* fmt, ...) AETHER_PRINTF(2, 3);
+AETHER_API char*     c_str_push_fmt(Arena* arena, AETHER_FMT_STR const char* fmt, ...) AETHER_PRINTF(2, 3);
 
 // --- view / slices --- (no allocation)
 AETHER_API str8      str8_from_c_str(const char* s);
@@ -983,7 +1012,7 @@ AETHER_API b8        str8_cut_ex(str8 s, str8 sep, str8* before, str8* after, St
 AETHER_API b8        str8_cut(str8 s, str8 sep, str8* before, str8* after);
 AETHER_API Str8List  str8_split(Arena* arena, str8 s, str8 sep, Str8SplitFlags flags);
 AETHER_API void      str8_list_push(Arena* arena, Str8List* list, str8 v);
-AETHER_API void      str8_list_push_fmt(Arena* arena, Str8List* list, const char* fmt, ...);
+AETHER_API void      str8_list_push_fmt(Arena* arena, Str8List* list, AETHER_FMT_STR const char* fmt, ...) AETHER_PRINTF(3, 4);
 AETHER_API str8      str8_join(Arena* arena, Str8List* list, str8 sep);
 AETHER_API Str8Array str8_list_to_array(Arena* arena, Str8List* list);
 
@@ -1077,12 +1106,12 @@ AETHER_API void  file_unmap(view map);
 
 /* FileStream: incremental writes to a file opened for writing (created or truncated).
  *   - Buffered (buf != NULL, cap > 0): writes are staged in the caller-owned buffer
- *     and reach the file when it fills, on flush, or on close. Bytes in the 
+ *     and reach the file when it fills, on flush, or on close. Bytes in the
  *     buffer that haven't landed in the file get lost if a failure occurs before
- *     a flush can happen. 
+ *     a flush can happen.
  *   - Direct (buf == NULL or cap == 0): every write goes straight to the OS.
  *     Asserts buf != NULL || cap == 0 in debug builds since a non-zero cap and
- *     null buffer is likely a caller error or bug. 
+ *     null buffer is likely a caller error or bug.
  *   - Errors are sticky: once a write fails or is dropped, every later write is a
  *     no-op and ok()/close() report false. Check ok() once after a batch.
  */
@@ -1108,7 +1137,7 @@ AETHER_API b8         file_stream_ok(FileStream* fs);
 AETHER_API b8         file_stream_valid(FileStream* fs);
 AETHER_API b8         file_stream_flush(FileStream* fs);
 AETHER_API b8         file_stream_write(FileStream* fs, const void* src, u64 len);
-AETHER_API u64        file_stream_write_fmt(FileStream* fs, u64 cap, const char* fmt, ...);
+AETHER_API u64        file_stream_write_fmt(FileStream* fs, u64 cap, AETHER_FMT_STR const char* fmt, ...) AETHER_PRINTF(3, 4);
 
 
 /*-------- T I M E R S ------------------------------------------------------*/
@@ -2209,13 +2238,14 @@ internal void* arena_push_or_fatal_(Arena* arena, u64 size, u64 align)
     return p;
 }
 
-internal u64 fmt_raw_(void* dst, u64 cap, const char* fmt, va_list args)
+internal AETHER_PRINTF(3, 0) u64 fmt_raw_(void* dst, u64 cap, AETHER_FMT_STR const char* fmt, va_list args)
 {
+    if (!fmt) return 0;
     int n = vsnprintf((char*)dst, (size_t)cap, fmt, args);
     return ( n < 0 ) ? 0 : (u64)n;
 }
 
-internal str8 str8_fmtv_(bytes dst, const char* fmt, va_list args)
+internal AETHER_PRINTF(2, 0) str8 str8_fmtv_(bytes dst, AETHER_FMT_STR const char* fmt, va_list args)
 {
     AETHER_ASSERT_( dst.data != NULL || dst.size == 0);
     u64 n = fmt_raw_(dst.data, dst.size, fmt, args);
@@ -2225,7 +2255,7 @@ internal str8 str8_fmtv_(bytes dst, const char* fmt, va_list args)
     return result;
 }
 
-internal str8 str8_push_fmtv_(Arena* arena, const char* fmt, va_list args)
+internal AETHER_PRINTF(2, 0) str8 str8_push_fmtv_(Arena* arena, AETHER_FMT_STR const char* fmt, va_list args)
 {
     va_list args_copy;
     va_copy(args_copy, args);
@@ -2245,7 +2275,7 @@ internal str8 str8_push_fmtv_(Arena* arena, const char* fmt, va_list args)
     return result;
 }
 
-internal char* c_str_push_fmtv_(Arena* arena, const char* fmt, va_list args)
+internal AETHER_PRINTF(2, 0) char* c_str_push_fmtv_(Arena* arena, AETHER_FMT_STR const char* fmt, va_list args)
 {
     va_list args_copy;
     va_copy(args_copy, args);
@@ -2330,7 +2360,7 @@ AETHER_API char* c_str_push_copy(Arena* arena, const char* src)
     return dst;
 }
 
-AETHER_API str8 str8_fmt(bytes dst, const char* fmt, ...)
+AETHER_API str8 str8_fmt(bytes dst, AETHER_FMT_STR const char* fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -2339,7 +2369,7 @@ AETHER_API str8 str8_fmt(bytes dst, const char* fmt, ...)
     return result;
 }
 
-AETHER_API str8 str8_push_fmt(Arena* arena, const char* fmt, ...)
+AETHER_API str8 str8_push_fmt(Arena* arena, AETHER_FMT_STR const char* fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -2348,7 +2378,7 @@ AETHER_API str8 str8_push_fmt(Arena* arena, const char* fmt, ...)
     return result;
 }
 
-AETHER_API char* c_str_push_fmt(Arena* arena, const char* fmt, ...)
+AETHER_API char* c_str_push_fmt(Arena* arena, AETHER_FMT_STR const char* fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -2621,13 +2651,13 @@ AETHER_API void str8_list_push(Arena* arena, Str8List* list, str8 v)
     list->total_len += v.size;
 }
 
-internal void str8_list_push_fmtv_(Arena* arena, Str8List* list, const char* fmt, va_list args)
+internal AETHER_PRINTF(3, 0) void str8_list_push_fmtv_(Arena* arena, Str8List* list, AETHER_FMT_STR const char* fmt, va_list args)
 {
     str8 v = str8_push_fmtv_(arena, fmt, args);
     str8_list_push(arena, list, v);
 }
 
-AETHER_API void str8_list_push_fmt(Arena* arena, Str8List* list, const char* fmt, ...)
+AETHER_API void str8_list_push_fmt(Arena* arena, Str8List* list, AETHER_FMT_STR const char* fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
@@ -3504,8 +3534,8 @@ internal b8 file_stream_live_(FileStream* fs)
     return fs && fs->handle && !fs->err;
 }
 
- /* before each write, checks for a healthy stream or previous error and skips
-  * subsequent writes if either are caught. */
+/* before each write, checks for a healthy stream or previous error and skips
+ * subsequent writes if either are caught. */
 internal b8 file_stream_guard_write_(FileStream* fs)
 {
     if (!fs) return false;
@@ -3597,35 +3627,46 @@ AETHER_API b8 file_stream_write(FileStream* fs, const void* src, u64 len)
     return true;
 }
 
-AETHER_API u64 file_stream_write_fmt(FileStream* fs, u64 cap, const char* fmt, ...)
+/* Direct mode has no buffer to format into, so it formats into a scratch
+ * array on this function's stack. Kept out of line so buffered calls never
+ * reserve that spacel compilers may otherwise inline it into the caller. */
+internal AETHER_NOINLINE AETHER_PRINTF(3, 0)
+u64 file_stream_write_fmtv_direct_(FileStream* fs, u64 cap, AETHER_FMT_STR const char* fmt, va_list args)
+{
+    u8 scratch[AETHER_FILE_STREAM_FMT_SCRATCH_SIZE];
+    bytes dst;
+    dst.data = scratch;
+    dst.size = (cap < sizeof(scratch)) ? cap : sizeof(scratch);
+    str8 s = str8_fmtv_(dst, fmt, args);
+    return file_stream_write(fs, s.data, s.size) ? s.size : 0;
+}
+
+internal AETHER_PRINTF(3, 0)
+u64 file_stream_write_fmtv_buffered_(FileStream* fs, u64 cap, AETHER_FMT_STR const char* fmt, va_list args)
+{
+    if (cap > fs->cap) cap = fs->cap; /* a record can never be larger than the file stream's buffer */
+    u8* p = file_stream_reserve_(fs, cap);
+    if (!p) return 0;
+
+    bytes dst;
+    dst.data = p;
+    dst.size = cap;
+    str8 s   = str8_fmtv_(dst, fmt, args);
+    fs->len += s.size;
+    return s.size;
+}
+
+AETHER_API u64 file_stream_write_fmt(FileStream* fs, u64 cap, AETHER_FMT_STR const char* fmt, ...)
 {
     if (!file_stream_guard_write_(fs)) return 0;
-
-    b8 direct = (fs->cap == 0);
-    u8 scratch[AETHER_FILE_STREAM_FMT_SCRATCH_SIZE]; /* direct write mode has no buffer to format into */
-    bytes dst;
-
-    if (direct)
-    {
-        dst.data = scratch;
-        dst.size = (cap < sizeof(scratch)) ? cap : sizeof(scratch);
-    } else {
-        if (cap > fs->cap) cap = fs->cap; /* a record can never be bigger than the buffer */
-        u8* p = file_stream_reserve_(fs, cap);
-        if (!p) return 0;
-        dst.data = p;
-        dst.size = cap;
-    }
+    if (!fmt) { fs->err = true; return 0; }
 
     va_list args;
     va_start(args, fmt);
-    str8 s = str8_fmtv_(dst, fmt, args);
+    u64 n = (fs->cap == 0) ? file_stream_write_fmtv_direct_(fs, cap, fmt, args)
+                           : file_stream_write_fmtv_buffered_(fs, cap, fmt, args);
     va_end(args);
-
-    if (direct) { if (!file_stream_write(fs, s.data, s.size)) { return 0; } }
-    else        { fs->len += s.size; }
-
-    return s.size;
+    return n;
 }
 
 /* ------------------------------------------------------------------------- */
