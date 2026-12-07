@@ -643,7 +643,7 @@ AETHER_STATIC_ASSERT(sizeof(vec2) ==  2 * sizeof(f32), "layout: vec2 !=  8 bytes
 AETHER_STATIC_ASSERT(sizeof(vec3) ==  3 * sizeof(f32), "layout: vec3 != 12 bytes");
 AETHER_STATIC_ASSERT(sizeof(vec4) ==  4 * sizeof(f32), "layout: vec4 != 16 bytes");
 AETHER_STATIC_ASSERT(sizeof(quat) ==  4 * sizeof(f32), "layout: quat != 16 bytes");
-AETHER_STATIC_ASSERT(sizeof(mat4) == 16 * sizeof(f32), "layout: quat != 64 bytes");
+AETHER_STATIC_ASSERT(sizeof(mat4) == 16 * sizeof(f32), "layout: mat4 != 64 bytes");
 
 AETHER_INLINE f32  f32_lerp(f32 a, f32 b, f32 t) { return (1.0f - t) * a + t * b; }
 
@@ -722,8 +722,6 @@ AETHER_INLINE vec4 mat4_mul_vec4(mat4 m, vec4 v)
     r = vec4_add(r, vec4_scale(m.col[3], v.w));
     return r;
 }
-/* Scaffold only -- declared to lock the draft API surface from
-   docs/vec-math-design.md's mat4/quat section, not yet implemented. */
 AETHER_INLINE mat4 mat4_transpose(mat4 m) { mat4 r; for (u64 i = 0; i < 4; ++i) for (u64 j = 0; j < 4; ++j) r.m[i][j] = m.m[j][i]; return r; }
 AETHER_INLINE mat4 mat4_affine_inverse(mat4 m); /* fast path: assumes bottom row [0, 0, 0, 1] */
 AETHER_INLINE mat4 mat4_inverse(mat4 m); /* general, slower */
